@@ -24,6 +24,79 @@ export const COLS = [
 export const MAPPABLE = ['date', 'rcp', 'client', 'product', 'ctn', 'oldW', 'kgs', 'rate'];
 
 export const num = (v) => Number(String(v ?? '').replace(/,/g, '')) || 0;
+export function evaluateFormula(input) {
+  const source = String(input ?? '').trim();
+  if (!source) return { valid: true, value: 0 };
+  if (!source.startsWith('=')) {
+    const value = Number(source.replace(/,/g, ''));
+    return Number.isFinite(value) ? { valid: true, value } : { valid: false, value: 0 };
+  }
+
+  const expression = source.slice(1);
+  const tokens = [];
+  let position = 0;
+  const tokenPattern = /\s*(SUM|(?:\d+\.?\d*|\.\d+)|[()+\-*/,])/iy;
+  while (position < expression.length) {
+    tokenPattern.lastIndex = position;
+    const match = tokenPattern.exec(expression);
+    if (!match) return { valid: false, value: 0 };
+    tokens.push(match[1].toUpperCase());
+    position = tokenPattern.lastIndex;
+  }
+
+  let cursor = 0;
+  const parsePrimary = () => {
+    const token = tokens[cursor++];
+    if (token === '+' || token === '-') {
+      const value = parsePrimary();
+      return token === '-' ? -value : value;
+    }
+    if (token === '(') {
+      const value = parseExpression();
+      if (tokens[cursor++] !== ')') throw new Error('Unclosed group');
+      return value;
+    }
+    if (token === 'SUM') {
+      if (tokens[cursor++] !== '(') throw new Error('SUM requires parentheses');
+      let total = parseExpression();
+      while (tokens[cursor] === ',') {
+        cursor++;
+        total += parseExpression();
+      }
+      if (tokens[cursor++] !== ')') throw new Error('Unclosed SUM');
+      return total;
+    }
+    if (token === undefined || !/^(?:\d+\.?\d*|\.\d+)$/.test(token)) throw new Error('Expected a number');
+    return Number(token);
+  };
+  const parseTerm = () => {
+    let value = parsePrimary();
+    while (tokens[cursor] === '*' || tokens[cursor] === '/') {
+      const operator = tokens[cursor++];
+      const next = parsePrimary();
+      if (operator === '/' && next === 0) throw new Error('Division by zero');
+      value = operator === '*' ? value * next : value / next;
+    }
+    return value;
+  };
+  function parseExpression() {
+    let value = parseTerm();
+    while (tokens[cursor] === '+' || tokens[cursor] === '-') {
+      const operator = tokens[cursor++];
+      const next = parseTerm();
+      value = operator === '+' ? value + next : value - next;
+    }
+    return value;
+  }
+
+  try {
+    const value = parseExpression();
+    if (cursor !== tokens.length || !Number.isFinite(value)) return { valid: false, value: 0 };
+    return { valid: true, value };
+  } catch {
+    return { valid: false, value: 0 };
+  }
+}
 export const bill = (r) => Math.round(num(r.rate) * num(r.oldW) * 100) / 100;
 export const balance = (r) => Math.round((bill(r) - num(r.payment)) * 100) / 100;
 export const days = (date, release) =>
@@ -105,7 +178,7 @@ export function buildRows(data, map, defaultRate) {
     });
 }
 
-export async function exportExcel(rows, labels, meta) {
+export async function exportExcel(rows, labels, meta, summaryValues = {}, summaryStyles = {}) {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet(meta.shipment || 'Shipment', {
     views: [{ state: 'frozen', ySplit: 4 }],
@@ -230,34 +303,38 @@ export async function exportExcel(rows, labels, meta) {
   };
   const oldWeight = Math.round(rows.reduce((a, r) => a + num(r.oldW), 0) * 100) / 100;
 
+  const summaryValue = (key) => {
+    const result = evaluateFormula(summaryValues[key]);
+    return result.valid ? result.value : '';
+  };
   setLeftRow(footerStart, 'Bill Of Lading Weight', oldWeight, '#,##0.00');
   setLeftRow(footerStart + 1, 'Total CBM', num(meta.cbm), '#,##0.00');
   setLeftRow(footerStart + 2, 'Total BL CTN', num(meta.blCtn), '#,##0.00');
   setLeftRow(footerStart + 3, 'TOTAL CTN', { formula: `${col('ctn')}${total}`, result: ctnTotal }, '#,##0');
-  setLeftRow(footerStart + 4, 'Total LC Amount ($)', '');
-  setLeftRow(footerStart + 5, 'LC COMMISSION', '');
-  setLeftRow(footerStart + 6, 'LC INSURANCE', '');
-  setLeftRow(footerStart + 7, 'LC DOC PROC FEE', '');
+  setLeftRow(footerStart + 4, 'Total LC Amount ($)', summaryValue('lcAmount'));
+  setLeftRow(footerStart + 5, 'LC COMMISSION', summaryValue('lcCommission'));
+  setLeftRow(footerStart + 6, 'LC INSURANCE', summaryValue('lcInsurance'));
+  setLeftRow(footerStart + 7, 'LC DOC PROC FEE', summaryValue('lcDocFee'));
   setLeftRow(footerStart + 8, 'TOTAL LC COST', {
     formula: `SUM(F${footerStart + 5}:F${footerStart + 7})`,
-    result: 0,
+    result: ['lcCommission', 'lcInsurance', 'lcDocFee'].reduce((sum, key) => sum + summaryValue(key), 0),
   });
 
   const costInputs = [
-    'CNF & Others',
-    'Transport Cost',
-    'Labour Bill & Other',
-    'Container Cost',
-    'Other China Cost',
-    'LC COMMISSION',
-    'LC INSURANCE',
-    'LC DOC COST',
-    'warehouse + load',
+    ['cnf', 'CNF & Others'],
+    ['transport', 'Transport Cost'],
+    ['labour', 'Labour Bill & Other'],
+    ['container', 'Container Cost'],
+    ['china', 'Other China Cost'],
+    ['commission', 'LC COMMISSION'],
+    ['insurance', 'LC INSURANCE'],
+    ['doc', 'LC DOC COST'],
+    ['warehouse', 'warehouse + load'],
   ];
   merged(`I${footerStart}:K${footerStart}`, 'Shipment Tax');
-  const costRows = costInputs.map((label, index) => {
+  const costRows = costInputs.map(([key, label], index) => {
     const row = footerStart + index + 1;
-    setRightRow(row, label, '');
+    setRightRow(row, label, summaryValue(key));
     return row;
   });
   const totalCostRow = footerStart + costInputs.length + 1;
@@ -265,14 +342,15 @@ export async function exportExcel(rows, labels, meta) {
   const receivedRow = saleRow + 1;
   const dueRow = receivedRow + 1;
   const profitRow = dueRow + 1;
+  const costTotal = costInputs.reduce((sum, [key]) => sum + summaryValue(key), 0);
   setRightRow(totalCostRow, 'Total Cost', {
     formula: `SUM(K${costRows[0]}:K${costRows[costRows.length - 1]})`,
-    result: 0,
+    result: costTotal,
   });
   setRightRow(saleRow, 'TOTAL SALE', { formula: `${col('bill')}${total}`, result: billTotal });
   setRightRow(receivedRow, 'TOTAL RECEIVED', { formula: `${col('payment')}${total}`, result: paymentTotal });
   setRightRow(dueRow, 'TOTAL DUE', { formula: `K${saleRow}-K${receivedRow}`, result: Math.round((billTotal - paymentTotal) * 100) / 100 });
-  setRightRow(profitRow, 'NET PROFIT', { formula: `K${saleRow}-K${totalCostRow}`, result: billTotal });
+  setRightRow(profitRow, 'NET PROFIT', { formula: `K${saleRow}-K${totalCostRow}`, result: billTotal - costTotal });
 
   const setNoteRow = (row, label, unitLabel) => {
     merged(`A${row}:C${row}`, label);
@@ -284,11 +362,15 @@ export async function exportExcel(rows, labels, meta) {
     ws.getCell(`F${row}`).numFmt = '#,##0.00';
   };
   setNoteRow(footerStart + 9, 'Container Cost ($)', 'Local');
+  ws.getCell(`D${footerStart + 9}`).value = summaryValue('containerUsd');
+  ws.getCell(`F${footerStart + 9}`).value = summaryValue('containerLocal');
   setNoteRow(footerStart + 10, 'Other China Cost (RMB)', 'Local');
+  ws.getCell(`D${footerStart + 10}`).value = summaryValue('chinaRmb');
+  ws.getCell(`F${footerStart + 10}`).value = summaryValue('chinaLocal');
   merged(`A${footerStart + 11}:C${footerStart + 11}`, `LC NO-${meta.lcNumber || ''}`);
   ws.getCell(`D${footerStart + 11}`).value = 'Date:';
   dateCell(ws.getCell(`E${footerStart + 11}`), meta.lcDate);
-  setLeftRow(footerStart + 12, 'LC VALUE ($)', '');
+  setLeftRow(footerStart + 12, 'LC VALUE ($)', summaryValue('lcValue'));
 
   const footerEnd = Math.max(footerStart + 12, profitRow);
   const styleFooter = (row, start, end) => {
@@ -318,6 +400,41 @@ export async function exportExcel(rows, labels, meta) {
     for (let column = 9; column <= 11; column++) {
       ws.getRow(row).getCell(column).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF00B050' } };
       ws.getRow(row).getCell(column).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    }
+  });
+  const summaryCells = {
+    'left-lcAmount': `F${footerStart + 4}`,
+    'left-lcCommission': `F${footerStart + 5}`,
+    'left-lcInsurance': `F${footerStart + 6}`,
+    'left-lcDocFee': `F${footerStart + 7}`,
+    'left-containerUsd': `D${footerStart + 9}`,
+    'left-containerLocal': `F${footerStart + 9}`,
+    'left-chinaRmb': `D${footerStart + 10}`,
+    'left-chinaLocal': `F${footerStart + 10}`,
+    'left-lcValue': `F${footerStart + 12}`,
+  };
+  costInputs.forEach(([key], index) => {
+    summaryCells[`right-${key}`] = `K${footerStart + index + 1}`;
+  });
+  Object.entries(summaryStyles).forEach(([id, style]) => {
+    let address = summaryCells[id];
+    const dataMatch = /^data-(\d+)-(.+)$/.exec(id);
+    if (dataMatch) {
+      const column = COLS.findIndex(([key]) => key === dataMatch[2]) + 1;
+      if (column > 0) address = `${ws.getColumn(column).letter}${first + Number(dataMatch[1])}`;
+    }
+    const cell = address && ws.getCell(address);
+    if (!cell) return;
+    cell.font = {
+      ...cell.font,
+      ...(style.fontWeight ? { bold: style.fontWeight === 'bold' } : {}),
+      ...(style.fontStyle ? { italic: style.fontStyle === 'italic' } : {}),
+      ...(style.textDecoration ? { underline: style.textDecoration === 'underline' } : {}),
+      ...(style.fontSize ? { size: parseInt(style.fontSize, 10) } : {}),
+      ...(style.color ? { color: { argb: `FF${style.color.slice(1).toUpperCase()}` } } : {}),
+    };
+    if (style.backgroundColor) {
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${style.backgroundColor.slice(1).toUpperCase()}` } };
     }
   });
   ws.pageSetup.printArea = `A1:Q${footerEnd}`;
