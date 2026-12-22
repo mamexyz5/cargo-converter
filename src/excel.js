@@ -29,6 +29,11 @@ export const balance = (r) => Math.round((bill(r) - num(r.payment)) * 100) / 100
 export const days = (date, release) =>
   date && release ? Math.round((new Date(release) - new Date(date)) / 86400000) : '';
 
+const amountFormat = (value) => {
+  const rounded = Math.round(Number(value) * 100) / 100;
+  return Number.isInteger(rounded) ? '#,##0;(#,##0)' : '#,##0.##;(#,##0.##)';
+};
+
 function read(cell) {
   let v = cell.value;
   if (v && typeof v === 'object' && !(v instanceof Date)) {
@@ -107,15 +112,53 @@ export async function exportExcel(rows, labels, meta) {
     pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9 },
   });
   COLS.forEach((c, i) => (ws.getColumn(i + 1).width = c[3]));
-  ws.mergeCells('A1:Q1');
-  ws.getCell('A1').value = meta.company;
-  ws.getCell('A1').font = { bold: true, size: 18, color: { argb: 'FF008A3E' } };
-  ws.getCell('A1').alignment = { horizontal: 'center' };
-  ws.getRow(2).values = ['Shipment Number', '', meta.shipment, '', 'BL CTN', num(meta.blCtn), 'TOTAL CTN'];
-  ws.getCell('J2').value = 'Release Date';
-  ws.getCell('L2').value = meta.release ? new Date(meta.release) : '';
-  ws.getCell('L2').numFmt = 'dd-mm-yyyy';
+  const merged = (range, value) => {
+    ws.mergeCells(range);
+    const cell = ws.getCell(range.split(':')[0]);
+    cell.value = value;
+    return cell;
+  };
+  const dateCell = (cell, value) => {
+    const date = toISO(value);
+    cell.value = date ? new Date(date) : '';
+    cell.numFmt = 'dd-mm-yyyy';
+    return cell;
+  };
+
+  merged('A1:C1', 'Vessel Release Date:').font = { bold: true, italic: true };
+  dateCell(merged('D1:F1', ''), meta.vesselRelease);
+  merged('G1:O1', meta.company || 'Green Carao');
+  ws.getCell('P1').value = 'Loading Date:';
+  dateCell(ws.getCell('Q1'), meta.loadingDate);
+  merged('G2:O2', 'Service First');
+  merged('P2:Q2', 'BILL OF LADING NUMBER:');
+  merged('A3:B3', 'Shipment Number');
+  merged('C3:D3', meta.shipment);
+  merged('E3:F3', 'BL CTN');
+  ws.getCell('G3').value = num(meta.blCtn);
+  merged('H3:I3', 'TOTAL CTN-');
+  ws.getCell('J3').value = '';
+  merged('K3:L3', 'Container Release Date:');
+  dateCell(merged('M3:O3', ''), meta.release);
+  merged('P3:Q3', meta.bolNumber);
+  merged('A2:F2', '');
   ws.getRow(4).values = COLS.map((c) => labels[c[0]]);
+
+  ws.getRow(1).height = 23;
+  ws.getRow(2).height = 21;
+  ws.getRow(3).height = 24;
+  ws.getCell('G1').font = { bold: true, italic: true, size: 18, color: { argb: 'FF008A3E' } };
+  ws.getCell('G1').alignment = { horizontal: 'center', vertical: 'middle' };
+  ws.getCell('G2').font = { bold: true, italic: true, color: { argb: 'FFFF0000' } };
+  ws.getCell('G2').alignment = { horizontal: 'center', vertical: 'middle' };
+  ['A1', 'P1', 'P2', 'A3', 'E3', 'H3', 'K3'].forEach((address) => {
+    ws.getCell(address).font = { bold: true, italic: true };
+    ws.getCell(address).alignment = { vertical: 'middle', wrapText: true };
+  });
+  ['D1', 'Q1', 'C3', 'G3', 'J3', 'M3', 'P3'].forEach((address) => {
+    ws.getCell(address).font = { bold: true };
+    ws.getCell(address).alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+  });
 
   const col = (k) => ws.getColumn(COLS.findIndex((c) => c[0] === k) + 1).letter;
   const first = 5, last = first + rows.length - 1;
@@ -146,7 +189,11 @@ export async function exportExcel(rows, labels, meta) {
   [['ctn'], ['oldW'], ['kgs'], ['bill', bill], ['payment'], ['balance', balance]].forEach(([k, f]) => {
     ws.getCell(`${col(k)}${total}`).value = sum(k, f || ((r) => num(r[k])));
   });
-  ws.getCell('H2').value = { formula: `${col('ctn')}${total}`, result: rows.reduce((a, r) => a + num(r.ctn), 0) };
+  const ctnTotal = rows.reduce((a, r) => a + num(r.ctn), 0);
+  const billTotal = Math.round(rows.reduce((a, r) => a + bill(r), 0) * 100) / 100;
+  const paymentTotal = Math.round(rows.reduce((a, r) => a + num(r.payment), 0) * 100) / 100;
+  ws.getCell('J3').value = { formula: `${col('ctn')}${total}`, result: ctnTotal };
+  ws.getCell('G3').numFmt = '#,##0';
 
   const thin = { style: 'thin' };
   for (let n = 4; n <= total; n++) {
@@ -159,11 +206,121 @@ export async function exportExcel(rows, labels, meta) {
         c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: n === 4 ? 'FFE2EFDA' : 'FFFFFF00' } };
       }
       if (n > 4 && ['date', 'payDate'].includes(k)) c.numFmt = 'dd-mm-yyyy';
-      if (n > 4 && ['bill', 'payment', 'balance'].includes(k)) c.numFmt = '#,##0.##;(#,##0.##)';
+      if (n > 4 && ['bill', 'balance'].includes(k)) c.numFmt = amountFormat(c.value.result);
+      if (n > 4 && k === 'payment') c.numFmt = '#,##0.##;(#,##0.##)';
       if (n > 4 && ['oldW', 'kgs', 'rate'].includes(k)) c.numFmt = '#,##0.00';
       if (n > 4 && k === 'days') c.numFmt = '0 "Days"';
     });
   }
+
+  const footerStart = total + 1;
+  const setLeftRow = (row, label, value, format = amountFormat(value?.result ?? value)) => {
+    merged(`A${row}:E${row}`, label);
+    const cell = ws.getCell(`F${row}`);
+    cell.value = value;
+    cell.numFmt = format;
+    return cell;
+  };
+  const setRightRow = (row, label, value, format = amountFormat(value?.result ?? value)) => {
+    merged(`I${row}:J${row}`, label);
+    const cell = ws.getCell(`K${row}`);
+    cell.value = value;
+    cell.numFmt = format;
+    return cell;
+  };
+  const oldWeight = Math.round(rows.reduce((a, r) => a + num(r.oldW), 0) * 100) / 100;
+
+  setLeftRow(footerStart, 'Bill Of Lading Weight', oldWeight, '#,##0.00');
+  setLeftRow(footerStart + 1, 'Total CBM', num(meta.cbm), '#,##0.00');
+  setLeftRow(footerStart + 2, 'Total BL CTN', num(meta.blCtn), '#,##0.00');
+  setLeftRow(footerStart + 3, 'TOTAL CTN', { formula: `${col('ctn')}${total}`, result: ctnTotal }, '#,##0');
+  setLeftRow(footerStart + 4, 'Total LC Amount ($)', '');
+  setLeftRow(footerStart + 5, 'LC COMMISSION', '');
+  setLeftRow(footerStart + 6, 'LC INSURANCE', '');
+  setLeftRow(footerStart + 7, 'LC DOC PROC FEE', '');
+  setLeftRow(footerStart + 8, 'TOTAL LC COST', {
+    formula: `SUM(F${footerStart + 5}:F${footerStart + 7})`,
+    result: 0,
+  });
+
+  const costInputs = [
+    'CNF & Others',
+    'Transport Cost',
+    'Labour Bill & Other',
+    'Container Cost',
+    'Other China Cost',
+    'LC COMMISSION',
+    'LC INSURANCE',
+    'LC DOC COST',
+    'warehouse + load',
+  ];
+  merged(`I${footerStart}:K${footerStart}`, 'Shipment Tax');
+  const costRows = costInputs.map((label, index) => {
+    const row = footerStart + index + 1;
+    setRightRow(row, label, '');
+    return row;
+  });
+  const totalCostRow = footerStart + costInputs.length + 1;
+  const saleRow = totalCostRow + 1;
+  const receivedRow = saleRow + 1;
+  const dueRow = receivedRow + 1;
+  const profitRow = dueRow + 1;
+  setRightRow(totalCostRow, 'Total Cost', {
+    formula: `SUM(K${costRows[0]}:K${costRows[costRows.length - 1]})`,
+    result: 0,
+  });
+  setRightRow(saleRow, 'TOTAL SALE', { formula: `${col('bill')}${total}`, result: billTotal });
+  setRightRow(receivedRow, 'TOTAL RECEIVED', { formula: `${col('payment')}${total}`, result: paymentTotal });
+  setRightRow(dueRow, 'TOTAL DUE', { formula: `K${saleRow}-K${receivedRow}`, result: Math.round((billTotal - paymentTotal) * 100) / 100 });
+  setRightRow(profitRow, 'NET PROFIT', { formula: `K${saleRow}-K${totalCostRow}`, result: billTotal });
+
+  const setNoteRow = (row, label, unitLabel) => {
+    merged(`A${row}:C${row}`, label);
+    ws.getCell(`D${row}`).value = '';
+    ws.getCell(`D${row}`).numFmt = '#,##0.00';
+    ws.getCell(`E${row}`).value = unitLabel;
+    ws.getCell(`E${row}`).font = { bold: true };
+    ws.getCell(`F${row}`).value = '';
+    ws.getCell(`F${row}`).numFmt = '#,##0.00';
+  };
+  setNoteRow(footerStart + 9, 'Container Cost ($)', 'Local');
+  setNoteRow(footerStart + 10, 'Other China Cost (RMB)', 'Local');
+  merged(`A${footerStart + 11}:C${footerStart + 11}`, `LC NO-${meta.lcNumber || ''}`);
+  ws.getCell(`D${footerStart + 11}`).value = 'Date:';
+  dateCell(ws.getCell(`E${footerStart + 11}`), meta.lcDate);
+  setLeftRow(footerStart + 12, 'LC VALUE ($)', '');
+
+  const footerEnd = Math.max(footerStart + 12, profitRow);
+  const styleFooter = (row, start, end) => {
+    for (let column = start; column <= end; column++) {
+      const cell = ws.getRow(row).getCell(column);
+      cell.border = { top: thin, left: thin, bottom: thin, right: thin };
+      cell.alignment = { vertical: 'middle', wrapText: true };
+    }
+  };
+  for (let row = footerStart; row <= footerEnd; row++) {
+    styleFooter(row, 1, 6);
+    styleFooter(row, 9, 11);
+    for (let column = 1; column <= 6; column++) ws.getRow(row).getCell(column).font = { ...ws.getRow(row).getCell(column).font, size: 10 };
+    for (let column = 9; column <= 11; column++) ws.getRow(row).getCell(column).font = { ...ws.getRow(row).getCell(column).font, size: 10 };
+  }
+  for (let column = 9; column <= 11; column++) {
+    ws.getRow(footerStart).getCell(column).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2EFDA' } };
+    ws.getRow(footerStart).getCell(column).font = { bold: true };
+  }
+  [[footerStart + 8, 1, 6], [totalCostRow, 9, 11], [dueRow, 9, 11]].forEach(([row, start, end]) => {
+    for (let column = start; column <= end; column++) {
+      ws.getRow(row).getCell(column).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF00' } };
+      ws.getRow(row).getCell(column).font = { bold: true };
+    }
+  });
+  [saleRow, profitRow].forEach((row) => {
+    for (let column = 9; column <= 11; column++) {
+      ws.getRow(row).getCell(column).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF00B050' } };
+      ws.getRow(row).getCell(column).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    }
+  });
+  ws.pageSetup.printArea = `A1:Q${footerEnd}`;
 
   const url = URL.createObjectURL(new Blob([await wb.xlsx.writeBuffer()]));
   const a = Object.assign(document.createElement('a'), { href: url, download: `${meta.shipment || 'shipment'}.xlsx` });

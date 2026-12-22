@@ -20,3 +20,12 @@ td input, td select { border: 0; width: 100px; }
 td input.client { width: 180px; } td input.product { width: 230px; }
 td input.ctn, td input.rate { width: 70px; } td input.payDate, td input.date { width: 135px; }
 .neg { color: #b00020; }
+.summary-preview { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(280px, .8fr); gap: 24px; align-items: start; margin: 20px 0; }
+.summary-table { width: 100%; table-layout: fixed; white-space: normal; background: #fff; font-size: 12px; }
+.summary-table th, .summary-table td { position: static; border: 1px solid #aeb8b1; padding: 4px 7px; white-space: normal; }
+.summary-table th { background: #fff; text-align: left; }
+.summary-table td { text-align: right; font-variant-numeric: tabular-nums; }
+.summary-table .summary-heading th { background: #e2efda; }
+.summary-table .summary-highlight th, .summary-table .summary-highlight td { background: #ff0; font-weight: 700; }
+.summary-table .summary-sale th, .summary-table .summary-sale td { background: #00b050; color: #fff; font-weight: 700; }
+@media (max-width: 760px) { .summary-preview { grid-template-columns: 1fr; } }
